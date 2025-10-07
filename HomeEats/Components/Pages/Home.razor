@@ -1,0 +1,174 @@
+﻿@page "/"
+
+<PageTitle>Home</PageTitle>
+
+@rendermode InteractiveServer
+@using Microsoft.AspNetCore.Components.Web
+@inject IHttpClientFactory HttpClientFactory
+@inject IConfiguration Configuration
+
+<div class="home-actions">
+    <div class="buttons">
+        <button class="mode-btn @(selectedMode == Mode.Meals ? "active" : null)" @onclick="() => SelectMode(Mode.Meals)">Meals</button>
+        <button class="mode-btn @(selectedMode == Mode.Beverages ? "active" : null)" @onclick="() => SelectMode(Mode.Beverages)">Beverages</button>
+    </div>
+
+    @if (selectedMode != Mode.None)
+    {
+        <div class="input-area">
+            <input class="form-control dark" placeholder="@GetPlaceholder()" @bind-value="ingredients" @bind-value:event="oninput" @onkeydown="OnKeyDown" />
+            <button class="mode-btn search" @onclick="SearchRecipes" disabled="@isSearching">
+                @if (isSearching) { <span>Searching...</span> } else { <span>Search</span> }
+            </button>
+        </div>
+    }
+
+    @if (errorMessage is not null)
+    {
+        <div class="validation-message">@errorMessage</div>
+    }
+
+    @if (recipes is not null)
+    {
+        <div class="results">
+            @if (recipes.Count == 0)
+            {
+                <div>No recipes found.</div>
+            }
+            else
+            {
+                <ul>
+                    @foreach (var recipe in recipes)
+                    {
+                        <li>
+                            <a href="@recipe.SourceUrl" target="_blank">@recipe.Title</a>
+                        </li>
+                    }
+                </ul>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    private enum Mode { None, Meals, Beverages }
+
+    private Mode selectedMode = Mode.None;
+    private string ingredients = string.Empty;
+    private bool isSearching = false;
+    private string? errorMessage;
+    private List<RecipeItem>? recipes;
+
+    private void SelectMode(Mode mode)
+    {
+        selectedMode = mode;
+        recipes = null;
+        errorMessage = null;
+        ingredients = string.Empty;
+    }
+
+    private string GetPlaceholder()
+    {
+        return selectedMode == Mode.Beverages
+            ? "List your ingredients Ex: Sprite, Oranges, lemons...."
+            : "List your ingredients Ex: Eggs, rice, pork....";
+    }
+
+    private async Task SearchRecipes()
+    {
+        errorMessage = null;
+        recipes = null;
+
+        var trimmed = (ingredients ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(trimmed))
+        {
+            errorMessage = "Please enter at least one ingredient.";
+            return;
+        }
+
+        isSearching = true;
+        try
+        {
+            var client = HttpClientFactory.CreateClient("Spoonacular");
+            var apiKey = Configuration["Spoonacular:ApiKey"];
+            if (string.IsNullOrWhiteSpace(apiKey))
+            {
+                // Fallback to environment variable if not set in appsettings
+                apiKey = Configuration["SPOONACULAR_API_KEY"] ?? System.Environment.GetEnvironmentVariable("SPOONACULAR_API_KEY");
+            }
+            if (string.IsNullOrWhiteSpace(apiKey))
+            {
+                errorMessage = "Spoonacular API key is not configured.";
+                return;
+            }
+
+            var result = await FetchRecipesAsync(client, apiKey, trimmed, selectedMode);
+            recipes = result;
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+        }
+        finally
+        {
+            isSearching = false;
+        }
+    }
+
+    private async Task OnKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !isSearching)
+        {
+            await SearchRecipes();
+        }
+    }
+
+    private static async Task<List<RecipeItem>> FetchRecipesAsync(HttpClient client, string apiKey, string commaSeparatedIngredients, Mode mode)
+    {
+        // Choose endpoint based on mode
+        // For meals: complexSearch with type main course or general recipes by ingredients
+        // For beverages: use complexSearch with type drink
+        var encodedIngredients = Uri.EscapeDataString(commaSeparatedIngredients);
+
+        if (mode == Mode.Beverages)
+        {
+            var url = $"recipes/complexSearch?query=&type=drink&addRecipeInformation=true&instructionsRequired=true&number=10&apiKey={apiKey}&includeIngredients={encodedIngredients}";
+            var response = await client.GetFromJsonAsync<ComplexSearchResponse>(url);
+            var items = response?.Results?.Select(r => new RecipeItem
+            {
+                Title = r.Title ?? "Untitled",
+                SourceUrl = r.SourceUrl ?? r.SpoonacularSourceUrl ?? "#"
+            }).ToList() ?? new List<RecipeItem>();
+            return items;
+        }
+        else
+        {
+            var url = $"recipes/complexSearch?query=&type=main course&addRecipeInformation=true&instructionsRequired=true&number=10&apiKey={apiKey}&includeIngredients={encodedIngredients}";
+            var response = await client.GetFromJsonAsync<ComplexSearchResponse>(url);
+            var items = response?.Results?.Select(r => new RecipeItem
+            {
+                Title = r.Title ?? "Untitled",
+                SourceUrl = r.SourceUrl ?? r.SpoonacularSourceUrl ?? "#"
+            }).ToList() ?? new List<RecipeItem>();
+            return items;
+        }
+    }
+
+    private class RecipeItem
+    {
+        public string Title { get; set; } = string.Empty;
+        public string SourceUrl { get; set; } = string.Empty;
+    }
+
+    private class ComplexSearchResponse
+    {
+        public List<ComplexRecipe>? Results { get; set; }
+    }
+
+    private class ComplexRecipe
+    {
+        public string? Title { get; set; }
+        public string? SourceUrl { get; set; }
+        public string? SpoonacularSourceUrl { get; set; }
+    }
+}
